@@ -1,0 +1,7 @@
+[App]
+app_name = Eve-Export-Customs
+major_version = Trainee
+minor_version = 0
+patch_version = 0
+delimiter = " - "
+github_link = https://github.com/1adog1/eve-export-customs

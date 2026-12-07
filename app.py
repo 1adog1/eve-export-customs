@@ -1,12 +1,11 @@
 import inspect
 import os
 import json
-import time
 
-from datetime import datetime
-from csv import DictWriter
+from contextlib import closing
 
 import ESI
+import SDE
 from Terminus import RelayTerminus
 
 def dataFile(extraFolder):
@@ -16,11 +15,11 @@ def dataFile(extraFolder):
 
     dataLocation = str(path) + extraFolder
 
-    return(dataLocation)
+    return dataLocation
 
 class Contract:
     
-    def __init__(self, id, type, issuer_id, issuer_corporation_id, for_corp, price, region_id, region_name, location_id):
+    def __init__(self, id, type, issuer_id, issuer_corporation_id, for_corp, price, region_id, region_name, location_id, version_variables):
         
         self.id = id
         self.type = type
@@ -41,12 +40,14 @@ class Contract:
         self.region_id = region_id
         self.region_name = region_name
         self.unique_items = {}
+
+        self.version_variables = version_variables
                 
     def get_issuer_data(self):
         
-        esi_handler = ESI.Handler()
+        esi_handler = ESI.Handler(self.version_variables)
 
-        issuer_corp_request = esi_handler.call("/corporations/{corporation_id}/", corporation_id=self.issuer_corporation_id, retries=2)
+        issuer_corp_request = esi_handler.call(method="GET", endpoint="/corporations/{corporation_id}", corporation_id=self.issuer_corporation_id, retries=2)
 
         if issuer_corp_request["Success"]:
             
@@ -61,7 +62,7 @@ class Contract:
                 )
             )
 
-        issuer_request = esi_handler.call("/characters/{character_id}/", character_id=self.issuer_id, retries=2)
+        issuer_request = esi_handler.call(method="GET", endpoint="/characters/{character_id}", character_id=self.issuer_id, retries=2)
 
         if issuer_request["Success"]:
             
@@ -78,13 +79,13 @@ class Contract:
         
     def get_items(self, type_data):
         
-        esi_handler = ESI.Handler()
+        esi_handler = ESI.Handler(self.version_variables)
         
         current_page = 1
         max_page = 1
         
         while (current_page <= max_page):
-            items_request = esi_handler.call("/contracts/public/items/{contract_id}/", contract_id=self.id, page=current_page, retries=2)
+            items_request = esi_handler.call(method="GET", endpoint="/contracts/public/items/{contract_id}", contract_id=self.id, page=current_page, retries=2)
             
             if items_request["Success"] and items_request["Status Code"] != 204:
                 
@@ -112,30 +113,19 @@ class Contract:
             
             current_page += 1
     
-    def get_location(self, auth_handler, login_name, type_data, geographic_information):
+    def get_location(self, auth_handler, login_name, type_data, geographic_information, station_data):
 
-        if 60000000 <= self.location_id <= 64000000:
+        if 60000000 <= self.location_id < 70000000:
 
-            esi_handler = ESI.Handler()
+            esi_handler = ESI.Handler(self.version_variables)
 
-            location_request = esi_handler.call("/universe/stations/{station_id}/", station_id=self.location_id, retries=2)
+            station = station_data[str(self.location_id)]
 
-            if location_request["Success"]:
-
-                self.location_name = location_request["Data"]["name"]
-                self.location_type_id = location_request["Data"]["type_id"]
-                self.location_type_name = type_data[str(self.location_type_id)]
-                self.system_id = location_request["Data"]["system_id"]
-                self.system_name = geographic_information[str(self.system_id)]["name"]
-
-            else:
-
-                raise Exception(
-                    "STATIONS ERROR\n\nRepsonse Data: {data}\n\nResponse Headers: {headers}".format(
-                        data=location_request["Data"],
-                        headers=location_request["Headers"]
-                    )
-                )
+            self.location_name = station["name"]
+            self.location_type_id = station["typeID"]
+            self.location_type_name = type_data[str(self.location_type_id)]
+            self.system_id = station["solarSystemID"]
+            self.system_name = geographic_information[str(self.system_id)]["name"]
 
         else:
 
@@ -146,9 +136,9 @@ class Contract:
                 self.valid_issuer_token = False
                 return
         
-            esi_handler = ESI.Handler(access_token)
+            esi_handler = ESI.Handler(self.version_variables, access_token)
 
-            location_request = esi_handler.call("/universe/structures/{structure_id}/", structure_id=self.location_id, retries=2)
+            location_request = esi_handler.call(method="GET", endpoint="/universe/structures/{structure_id}", structure_id=self.location_id, retries=2)
         
             if location_request["Success"]:
 
@@ -164,37 +154,48 @@ class Contract:
 
 class App:
     
-    def __init__(self, target_alliances, target_corporations, target_exclusions, target_regions, core_info):
+    def __init__(self, target_alliances, target_corporations, target_exclusions, target_regions, core_info, version_variables):
         
         self.target_corporations = target_corporations
         self.target_alliances = target_alliances
         self.target_exclusions = target_exclusions
         self.target_regions = target_regions
         self.corporations = target_corporations
-        
-        self.auth_handler = ESI.NeucoreAuth(core_info["AppID"], core_info["AppSecret"], core_info["AppURL"])
+
         self.core_info = core_info
-        self.esi_handler = ESI.Handler()
+        self.version_variables = version_variables
+
+        with (
+            closing(ESI.CacheHandler()),
+            closing(SDE.CacheHandler())
+        ):
         
-        self.contracts = {}
-        
-        self.pull_static()
-        self.build_targets()
-        self.get_contracts()
+            self.auth_handler = ESI.NeucoreAuth(core_info.app_id, core_info.app_secret, core_info.app_url)
+            self.esi_handler = ESI.Handler(version_variables)
+            self.sde_handler = SDE.Handler(version_variables)
+            
+            self.contracts = {}
+            
+            self.pull_static()
+            self.build_targets()
+            self.get_contracts()
         
     def pull_static(self):
         
         with open(dataFile("/static") + "/TypeIDs.json") as knownData:
             self.type_ids = json.load(knownData)
             
-        with open(dataFile("/static") + "/geographicInformationV3.json") as knownData:
+        with open(dataFile("/static") + "/geographicInformationV4.json") as knownData:
             self.geographic_data = json.load(knownData)
+
+        with open(dataFile("/static") + "/stationInformationV1.json") as knownData:
+            self.station_data = json.load(knownData)
             
     def build_targets(self):
         
         for each_alliance in self.target_alliances:
             
-            corporations_request = self.esi_handler.call("/alliances/{alliance_id}/corporations/", alliance_id=each_alliance, retries=2)
+            corporations_request = self.esi_handler.call(method="GET", endpoint="/alliances/{alliance_id}/corporations", alliance_id=each_alliance, retries=2)
             
             if corporations_request["Success"]:
                 self.corporations += corporations_request["Data"]
@@ -213,10 +214,10 @@ class App:
 
         for each_region in self.target_regions:
             
-            regions_request = self.esi_handler.call("/universe/regions/{region_id}/", region_id=each_region, retries=2)
+            regions_request = self.sde_handler.call(table="mapRegions", record=each_region, retries=1)
             
             if regions_request["Success"]:
-                region_name = regions_request["Data"]["name"]
+                region_name = regions_request["Data"]["name"]["en"]
                 
             else:
                 raise Exception(
@@ -231,7 +232,7 @@ class App:
 
             while (current_page <= max_page):
 
-                contracts_request = self.esi_handler.call("/contracts/public/{region_id}/", region_id=each_region, page=current_page, retries=2)
+                contracts_request = self.esi_handler.call(method="GET", endpoint="/contracts/public/{region_id}", region_id=each_region, page=current_page, retries=2)
                 
                 if contracts_request["Success"]:
 
@@ -252,12 +253,13 @@ class App:
                                 price = each_contract["price"], 
                                 region_id = each_region, 
                                 region_name = region_name, 
-                                location_id = each_contract["start_location_id"]
+                                location_id = each_contract["start_location_id"],
+                                version_variables = self.version_variables
                             )
 
                             self.contracts[each_contract["contract_id"]].get_issuer_data()
                             self.contracts[each_contract["contract_id"]].get_items(self.type_ids)
-                            self.contracts[each_contract["contract_id"]].get_location(self.auth_handler, self.core_info["LoginName"], self.type_ids, self.geographic_data)
+                            self.contracts[each_contract["contract_id"]].get_location(self.auth_handler, self.core_info.login_name, self.type_ids, self.geographic_data, self.station_data)
                     
                 else:
                     raise Exception(

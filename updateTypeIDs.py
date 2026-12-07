@@ -1,86 +1,52 @@
-import inspect
-import os
 import json
 
-import ESI
+from datetime import datetime, timezone
 
-newIDs = []
+from ExportCustomsConfig import Config
+import SDE
 
-#If you've moved your static folder, set this variable to the path of the new folder (no trailing slash).
-STATIC_PATH_OVERRIDE = None
+language = "en"
 
-def dataFile(extraFolder):
+types = {}
 
-    filename = inspect.getframeinfo(inspect.currentframe()).filename
-    path = os.path.join(os.path.dirname(os.path.abspath(filename)))
+configVariables = Config()
 
-    dataLocation = str(path) + extraFolder
+def getTimeMark():
 
-    return(dataLocation)
+    currentTime = datetime.now(timezone.utc)
+    return currentTime.strftime("%d %B, %Y - %H:%M:%S EVE")
 
-staticPath = (STATIC_PATH_OVERRIDE) if (STATIC_PATH_OVERRIDE is not None) else (dataFile("/static"))
+print("[{Time}] Starting Update...\n".format(Time=getTimeMark()))
 
-try:
-    with open(staticPath + "/TypeIDs.json") as knownData:
-        foundIDs = json.load(knownData)
-        IDs = {int(key):foundIDs[key] for key in foundIDs}
-except:
-    IDs = {}
+SDECache = SDE.CacheHandler()
 
-print("Checking for new IDs...")
+SDEHandler = SDE.Handler(
+    configVariables.versioning,
+    cacheResponses = False
+)
 
-counter = 1
-max_page = 1
+print("[{Time}] Getting Type names...\n".format(Time=getTimeMark()))
 
-esi_handler = ESI.Handler()
+typesCall = SDEHandler.call(table="types", extension=".jsonl", retries=1)
 
-while counter <= max_page:
-    types_request = esi_handler.call("/universe/types/", page=counter, retries=2)
+if typesCall["Success"]:
 
-    if types_request["Success"]:
+    for eachType in typesCall["Data"]:
 
-        max_page = int(types_request["Headers"]["X-Pages"])
+        types[eachType["typeID"]] = eachType["name"][language]
+
+else:
         
-        for eachID in types_request["Data"]:
-            if int(eachID) not in IDs:
-                newIDs.append(int(eachID))
+    raise Exception("Failed to get list of types.")
 
-        counter += 1
-        
-    else:
-        
-        raise Exception(
-            "TYPES ERROR\n\nRepsonse Data: {data}\n\nResponse Headers: {headers}".format(
-                data=types_request["Data"],
-                headers=types_request["Headers"]
-            )
-        )
+# Memory cleanup
+del typesCall
 
-print("{found} new IDs found! Parsing names...".format(found=len(newIDs)))
+SDECache.close()
 
-pulls = [newIDs[x:x+1000] for x in range(0, len(newIDs), 1000)]
+print("[{Time}] - Exporting Data...\n".format(Time=getTimeMark()))
 
-for eachPull in pulls:
+with open("static/TypeIDs.json", "w") as outputFile:
+    json.dump(types, outputFile, indent=1)
 
-    names_request = esi_handler.call("/universe/names/", items=eachPull, retries=2)
-
-    if names_request["Success"]:
-
-        for eachNew in names_request["Data"]:
-            IDs[int(eachNew["id"])] = str(eachNew["name"])
-        
-    else:
-        
-        raise Exception(
-            "NAMES ERROR\n\nRepsonse Data: {data}\n\nResponse Headers: {headers}".format(
-                data=names_request["Data"],
-                headers=names_request["Headers"]
-            )
-        )
-
-print("Type ID List now contains {current} names!".format(current=len(IDs)))
-
-with open(staticPath + "/TypeIDs.json", "w", encoding="utf-8", errors="replace") as writeFile:
-    json.dump(dict(sorted(IDs.items())), writeFile, indent=1)
-
-print("Json Export Successful...")
+print("\n[{Time}] Concluded!".format(Time=getTimeMark()))
