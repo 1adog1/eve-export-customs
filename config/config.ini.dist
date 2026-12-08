@@ -1,6 +1,6 @@
 [Eve Authentication]
 ClientContactInfo = 
-;When Using Environment Variables: ENV_STRUCTURE_OVERVIEW_EVE_CLIENT_CONTACT_INFO - (REQUIRED)
+;When Using Environment Variables: ENV_CONTRACT_MONITORING_EVE_CLIENT_CONTACT_INFO - (REQUIRED)
 ;This allows CCP to identify who's running the application. Use one of the following patterns:
 ; foo@example.com
 ; discord:username
